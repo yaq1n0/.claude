@@ -1,0 +1,62 @@
+# Deny-by-default. `*` ignores everything, then the `!` rules below allowlist the
+# hand-built config worth backing up.
+#
+# WHY this direction: ~/.claude is Claude Code's working directory as well as its
+# config directory. It accumulates transcripts (projects/ is ~656MB), prompt
+# history, telemetry, caches, shell snapshots and auth state — and new noisy
+# directories appear with new Claude Code versions. Allowlisting means anything
+# invented in a future release is ignored until deliberately added, rather than
+# silently committed. Deny-by-default puts the failure mode on the safe side.
+#
+# Note: with a `*` base rule, git will not descend into an ignored directory, so
+# every parent level needs its own `!dir/` entry before nested contents can be
+# allowed. Hence the paired `!x/` + `!x/**` rules.
+*
+
+# --- root config files ---
+!.gitignore
+!README.md
+!CLAUDE.md
+!settings.json
+!keybindings.json
+!update-pricing.sh
+
+# TRANSITIONAL: the pre-Python statusline, kept so the port has a reference
+# implementation in history. Remove this line and the file at cutover.
+!statusline-command.sh
+
+# --- statusline (Python implementation + its tests) ---
+!statusline/
+!statusline/**
+
+# --- user config directories ---
+# skills/, hooks/, agents/ and commands/ are where hand-written config lives.
+# hooks/, agents/ and commands/ may be empty today; the rules are here so anything
+# added later is captured without having to remember to edit this file.
+!skills/
+!skills/**
+!hooks/
+!hooks/**
+!agents/
+!agents/**
+!commands/
+!commands/**
+
+# --- plugins: the declarations, not the caches ---
+# These two make a plugin restore reproducible. plugins/cache, plugins/data,
+# plugins/marketplaces and the *-cache.json files stay ignored by `*` above.
+!plugins/
+!plugins/installed_plugins.json
+!plugins/known_marketplaces.json
+
+# --- re-ignore inside the allowlisted trees ---
+.DS_Store
+
+# skills/ symlinks into an external workspace. These are absolute paths that are
+# dead on any other machine, and their targets are already versioned in their own
+# repos — so they are excluded here and recreated by skills/relink.sh instead.
+skills/debugging-the-local-stack
+skills/interacting-with-browser
+skills/run-judge-eval-loop
+skills/tdd-loop
+skills/update-workspace-docs
