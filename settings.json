@@ -9,7 +9,7 @@
   "model": "opus",
   "statusLine": {
     "type": "command",
-    "command": "bash ~/.claude/statusline-command.sh",
+    "command": "/usr/bin/python3 ~/.claude/statusline/statusline.py",
     "refreshInterval": 1
   },
   "enabledPlugins": {

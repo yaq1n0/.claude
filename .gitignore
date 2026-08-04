@@ -21,10 +21,6 @@
 !keybindings.json
 !update-pricing.sh
 
-# TRANSITIONAL: the pre-Python statusline, kept so the port has a reference
-# implementation in history. Remove this line and the file at cutover.
-!statusline-command.sh
-
 # --- statusline (Python implementation + its tests) ---
 !statusline/
 !statusline/**
