@@ -25,34 +25,18 @@
 !statusline/
 !statusline/**
 
-# --- user config directories ---
-# skills/, hooks/, agents/ and commands/ are where hand-written config lives.
-# hooks/, agents/ and commands/ may be empty today; the rules are here so anything
-# added later is captured without having to remember to edit this file.
-!skills/
-!skills/**
-!hooks/
-!hooks/**
-!agents/
-!agents/**
-!commands/
-!commands/**
-
-# --- plugins: the declarations, not the caches ---
-# These two make a plugin restore reproducible. plugins/cache, plugins/data,
-# plugins/marketplaces and the *-cache.json files stay ignored by `*` above.
-!plugins/
-!plugins/installed_plugins.json
-!plugins/known_marketplaces.json
+# --- NOT tracked, deliberately: skills/, plugins/, hooks/, agents/, commands/ ---
+# skills/ is managed entirely outside git. Most entries are symlinks into an
+# external workspace whose targets are versioned in their own repos, and the rest
+# carry work-specific notes (issue keys, service metric names, internal topology)
+# that don't belong in a personal config backup. The same reasoning covers
+# hooks/, agents/ and commands/. They are ignored by `*` above — do not add
+# allowlist rules for them.
+#
+# plugins/ is machine-written state, not authored config: Claude Code rewrites
+# installed_plugins.json and known_marketplaces.json on every marketplace
+# refresh, so tracking them produced pure churn. Reinstall plugins with
+# `claude plugin install` instead of restoring them from here.
 
 # --- re-ignore inside the allowlisted trees ---
 .DS_Store
-
-# skills/ symlinks into an external workspace. These are absolute paths that are
-# dead on any other machine, and their targets are already versioned in their own
-# repos — so they are excluded here and recreated by skills/relink.sh instead.
-skills/debugging-the-local-stack
-skills/interacting-with-browser
-skills/run-judge-eval-loop
-skills/tdd-loop
-skills/update-workspace-docs
