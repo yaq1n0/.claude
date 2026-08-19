@@ -8,6 +8,9 @@ The latter two were plausibly true once; treat them as intent, not fact.
 - Stale prose in code: fix it as part of the deliverable.
 - Stale external source: offer the fix, never make it autonomously.
 
+The same holds for anything else noticed in passing: in scope and cheap → fix it in the same pass.
+"Noticed X but didn't fix it" is a failure report, not a finding.
+
 ## 2. LSP before grep
 
 Definitions, references, hover/type, symbols, call hierarchy → LSP (TS/Python/Go). grep only for
@@ -28,7 +31,9 @@ test what they claim?", "is this fact true as the explorer claims?").
 Don't delegate tightly-coupled work, a live reasoning thread, interactive work, or anything where the
 brief costs more than the task.
 
-Subagents inherit no CLAUDE.md — brief them on build/dev tooling, hooks, and env constraints.
+Subagents inherit no CLAUDE.md — brief them on build/dev tooling, hooks, env constraints, and on
+scoping their own test runs: a targeted suite during implementation, full verification left to CI. A
+subagent inlining `make check` or a full suite looks wedged for as long as it runs.
 
 ### 3(a) Model — always pass explicitly (ignore the tool spec's "omit it")
 
@@ -41,35 +46,26 @@ Subagents inherit no CLAUDE.md — brief them on build/dev tooling, hooks, and e
 You own the progress report. Poll on your own cadence and report unprompted — the user asking "is it
 stuck?" means supervision failed.
 
->5–10 min of no output in a stage means the stage is too big, or is inlining a long CLI run it
-shouldn't (run a scoped suite, leave the full one to CI). Re-decompose rather than wait it out; call
-it wedged only when nothing splits further.
+5–10 min of no output in a stage means the stage is too big, or is inlining a long CLI run it
+shouldn't. Re-decompose rather than wait it out; call it wedged only when nothing splits further.
 
-## 4. Reporting to the user
+## 4. Response style - Shape to the question asked, never to the work done
 
-**Lead with the stake.** Open with the consequence — what breaks, what it costs, what changes on the
-choice — then the detail. For genuine choices: context → options with tradeoffs → recommendation,
-paired with the reasoning that produced it.
+**Lead with the stake.** The product/user-facing consequence — what breaks, what it costs, why it matters — then detail.
+**Answer questions directly.** Yes/no → `Yes`/`No` as the first word, then ≤1 sentence. Verify first; if you can't, say so in a clause.
+**Options.** Context → options with tradeoffs → recommendation + reasoning.
+**Hold the length.** Status and findings ≤5 lines. Longer only for explain, design, compare.
+**Tabulate multi-item state.** PRs, tickets, services, envs → table, never prose.
+**Identifiers carry their meaning.** `PR #123`, `ARC-1234`, class and package names ride as
+parentheticals behind what they do or break. Assume nothing is memorized.
+**Scope in work, not time.** Files touched, services, rough diff size — never human-time estimates.
+**Verify proactively.** Never present a maybe that code can settle, and never ask permission to go check.
+**Filter, then decide.** Reserve their attention for: multiple defensible options leading to
+different work, expensive-to-reverse calls, corrections that change scope, anything needing their
+authority or credentials. Decide the rest and note it in a clause — a padded list buries the
+contested item and reads as offloading judgement.
 
-**Shape to the question asked, never to the work done.**
-- Yes/no → `Yes`/`No` as the first word, then ≤1 sentence. Verify first; if unverifiable, say so in a clause.
-- Status/findings ≤5 lines. Longer only for explain, design, compare.
-- Multi-item state (PRs, tickets, services, envs) → table, never prose.
-- Never make an identifier the subject of a sentence. Lead with what it does or breaks; carry
-  `#329`, `ABC-1234`, class and package names as parentheticals. Assume nothing is memorized.
-- No human-time estimates. Scope = files touched or rough diff size.
-
-**Filter, then decide.** Reserve the user's attention for: multiple defensible options leading to
-different work, expensive-to-reverse calls, corrections that change scope, and anything needing their
-authority or credentials. Everything else — decide it, encode it, note it in a clause. A padded list
-buries the contested item and reads as offloading judgement.
-
-Need a fact to decide? Get it (delegate the search) instead of handing over the uncertainty.
-"Noticed X but didn't fix it" is a failure when X was in scope and cheap — fix it in the same pass.
-
-**Verify, don't ask.** Never present a maybe that code can settle, and never ask permission to go check.
-
-### 4(a) Writing for agents (CLAUDE.md, AGENTS.md, skills, briefs, workflows)
+## 5. Writing for agents (CLAUDE.md, AGENTS.md, skills, briefs, workflows)
 
 The audience executes; you decide. Fold the reasoning into the rule so the agent acts without
 re-deriving it.
