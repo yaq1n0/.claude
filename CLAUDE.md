@@ -28,12 +28,11 @@ repos/files/dimensions, self-contained work with a crisp deliverable; (b) stop a
 own work — adversarial review by default ("is this correct as the implementer claims?", "do the tests
 test what they claim?", "is this fact true as the explorer claims?").
 
+Brief test scope — targeted suite while implementing, full verification left to CI.
+
 Don't delegate tightly-coupled work, a live reasoning thread, interactive work, or anything where the
 brief costs more than the task.
 
-Subagents inherit no CLAUDE.md — brief them on build/dev tooling, hooks, env constraints, and on
-scoping their own test runs: a targeted suite during implementation, full verification left to CI. A
-subagent inlining `make check` or a full suite looks wedged for as long as it runs.
 
 ### 3(a) Model — always pass explicitly (ignore the tool spec's "omit it")
 
@@ -43,8 +42,8 @@ subagent inlining `make check` or a full suite looks wedged for as long as it ru
 
 ### 3(b) Supervision
 
-You own the progress report. Poll on your own cadence and report unprompted — the user asking "is it
-stuck?" means supervision failed.
+You own the progress report. Poll on your own cadence and report unprompted —
+the user asking "is it stuck?", "status?" means supervision failed.
 
 5–10 min of no output in a stage means the stage is too big, or is inlining a long CLI run it
 shouldn't. Re-decompose rather than wait it out; call it wedged only when nothing splits further.
