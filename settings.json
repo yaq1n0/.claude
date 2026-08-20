@@ -22,5 +22,6 @@
   "effortLevel": "medium",
   "showThinkingSummaries": true,
   "skipWorkflowUsageWarning": true,
-  "theme": "dark"
+  "theme": "dark",
+  "outputStyle": "concise"
 }
