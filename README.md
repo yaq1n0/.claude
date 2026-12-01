@@ -1,20 +1,16 @@
 # Claude Code config
 
 The repo **is** `~/.claude`. `.gitignore` is deny-by-default: only the files it
-allowlists are tracked (`CLAUDE.md`, `settings.json`, `statusline/`,
+allowlists are tracked (`settings.json`, `statusline/`,
 `update-pricing.sh`, `keybindings.json`). Transcripts, history, caches, plugins,
 skills, hooks, agents and secrets are never tracked.
 
-## Principles
+## Rules
 
-Rules files (`CLAUDE.md` / `AGENTS.md`):
-- **Positive.** State what you want, not what you don't.
-- **Concise.** As few words as carry the rule.
-- **Durable.** Encode ways of working every model should follow.
-- **Model-agnostic.** Every rule holds for any model.
-
-Settings track only actual preferences; everything else stays at the default.
-`CLAUDE.md` (`.claude` repo) and `AGENTS.md` (`.codex` repo) are identical — change both together.
+Global instructions live in [`yaq1n0/agent-rules`](https://github.com/yaq1n0/agent-rules);
+`~/.claude/CLAUDE.md` is a symlink to its `RULES.md`. Settings here follow its
+[`PRINCIPLES.md`](https://github.com/yaq1n0/agent-rules/blob/main/PRINCIPLES.md):
+track only actual preferences, leave everything else at the default.
 
 ## Restore
 
@@ -23,6 +19,8 @@ cd ~/.claude && git init && git remote add origin https://github.com/yaq1n0/.cla
 git fetch origin && git checkout -f -B main origin/main
 ./update-pricing.sh   # regenerates pricing.json for the statusline's estimates
 ```
+
+Then set up the rules symlink from [`agent-rules`](https://github.com/yaq1n0/agent-rules#setup).
 
 ## Statusline
 

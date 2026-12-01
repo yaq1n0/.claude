@@ -16,7 +16,6 @@
 # --- root config files ---
 !.gitignore
 !README.md
-!CLAUDE.md
 !settings.json
 !keybindings.json
 !update-pricing.sh
