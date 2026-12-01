@@ -7,6 +7,8 @@
     "defaultMode": "auto"
   },
   "model": "opus",
+  "effortLevel": "medium",
+  "outputStyle": "concise",
   "statusLine": {
     "type": "command",
     "command": "/usr/bin/python3 ~/.claude/statusline/statusline.py",
@@ -18,18 +20,5 @@
     "typescript-lsp@claude-plugins-official": true,
     "pyright-lsp@claude-plugins-official": true,
     "gopls-lsp@claude-plugins-official": true
-  },
-  "outputStyle": "concise",
-  "effortLevel": "medium",
-  "modelSettings": {
-    "claude-sonnet-5": {
-      "effortLevel": "low"
-    },
-    "claude-opus-5": {
-      "effortLevel": "medium"
-    }
-  },
-  "showThinkingSummaries": true,
-  "skipWorkflowUsageWarning": true,
-  "theme": "dark"
+  }
 }
