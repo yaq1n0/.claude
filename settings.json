@@ -7,8 +7,6 @@
     "defaultMode": "auto"
   },
   "model": "opus",
-  "effortLevel": "medium",
-  "outputStyle": "concise",
   "statusLine": {
     "type": "command",
     "command": "/usr/bin/python3 ~/.claude/statusline/statusline.py",
@@ -20,5 +18,8 @@
     "typescript-lsp@claude-plugins-official": true,
     "pyright-lsp@claude-plugins-official": true,
     "gopls-lsp@claude-plugins-official": true
-  }
+  },
+  "outputStyle": "concise",
+  "effortLevel": "medium",
+  "tui": "fullscreen"
 }
