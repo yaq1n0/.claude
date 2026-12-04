@@ -21,5 +21,7 @@
   },
   "outputStyle": "concise",
   "effortLevel": "medium",
-  "tui": "fullscreen"
+  "tui": "fullscreen",
+  "autoMemoryEnabled": false,
+  "switchModelsOnFlag": true
 }
