@@ -3,24 +3,20 @@
 
 Run with the interpreter the statusline actually uses:
     cd ~/.claude/statusline && /usr/bin/python3 -m unittest -v
-
-Focus is the branches that are hard or slow to reach in a live session: the TTL
-sniff tiers, cold-cache suppression, the multi-content-block dedupe, and the
-reconcile lag case where `sub` legitimately exceeds `total`.
 """
 
-import datetime
+import io
 import json
 import os
 import re
-import shutil
 import sys
-import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import statusline  # noqa: E402
+
+NOW = 1796445000  # fixed clock so countdowns are deterministic
 
 
 def strip_ansi(text):
@@ -28,20 +24,27 @@ def strip_ansi(text):
 
 
 def payload(**overrides):
-    """A representative stdin payload; override any leaf via dotted kwargs."""
+    """A payload shaped like a real one (captured 2026-12-05, Claude Code 2.1.336);
+    override any leaf via dotted kwargs (a__b=value), None removes the key."""
     base = {
-        "model": {"display_name": "Opus"},
+        "model": {"display_name": "Opus 5.5", "id": "claude-opus-5-5"},
+        "effort": {"level": "medium"},
+        "fast_mode": False,
         "context_window": {
-            "context_window_size": 200000,
-            "used_percentage": 17,
-            "current_usage": {
-                "input_tokens": 1000,
-                "cache_creation_input_tokens": 2000,
-                "cache_read_input_tokens": 17000,
-            },
+            "context_window_size": 1000000,
+            "total_input_tokens": 102596,
+            "used_percentage": 26,
+            "current_usage": {"input_tokens": 2, "cache_creation_input_tokens": 193,
+                              "cache_read_input_tokens": 102401, "output_tokens": 8},
         },
-        "cost": {"total_cost_usd": 1.23},
-        "transcript_path": "",
+        "prompt_cache": {
+            "warm": True, "caching_observed": True, "ttl": "1h",
+            "expires_at": NOW + 3206, "misses": 1, "expected_rebuilds": 0,
+            "last_miss_at": NOW - 4000, "last_miss_cause": None,
+        },
+        "cost": {"total_cost_usd": 1.4974},
+        "rate_limits": {"five_hour": {"used_percentage": 7, "resets_at": NOW + 12600},
+                        "seven_day": {"used_percentage": 10, "resets_at": NOW + 181800}},
     }
     for dotted, value in overrides.items():
         keys = dotted.split("__")
@@ -55,412 +58,213 @@ def payload(**overrides):
     return base
 
 
-NOW = 1785000000  # fixed clock so countdowns are deterministic
+LIMITS = "5h 7% 3h30 · 7d 10% 2d2h"
 
 
-def iso(epoch):
-    moment = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc)
-    return moment.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+def render(raw, cols=0):
+    """cols=0: no alignment, limits follow after a separator."""
+    return strip_ansi(statusline.build(raw, NOW, cols=cols))
 
 
 class FormatterTests(unittest.TestCase):
-    def test_fmt_tok_matches_awk_behaviour(self):
+    def test_fmt_tok(self):
         self.assertEqual(statusline.fmt_tok(999), "999")
-        self.assertEqual(statusline.fmt_tok(1000), "1K")
+        self.assertEqual(statusline.fmt_tok(9960), "10K")
+        self.assertEqual(statusline.fmt_tok(999600), "1M")
         self.assertEqual(statusline.fmt_tok(1500), "1.5K")
-        self.assertEqual(statusline.fmt_tok(200000), "200K")
+        self.assertEqual(statusline.fmt_tok(102596), "103K")
+        self.assertEqual(statusline.fmt_tok(400000), "400K")
         self.assertEqual(statusline.fmt_tok(1000000), "1M")
-        self.assertEqual(statusline.fmt_tok(1500000), "1.5M")
 
-    def test_fmt_cost_threshold(self):
-        self.assertEqual(statusline.fmt_cost(0.0), "<$0.01")
+    def test_fmt_cost(self):
         self.assertEqual(statusline.fmt_cost(0.004), "<$0.01")
-        self.assertEqual(statusline.fmt_cost(0.005), "$0.01")
-        self.assertEqual(statusline.fmt_cost(1.239), "$1.24")
-
-    def test_fmt_dur_pads_seconds(self):
-        self.assertEqual(statusline.fmt_dur(0), "0s")
-        self.assertEqual(statusline.fmt_dur(-5), "0s")
-        self.assertEqual(statusline.fmt_dur(42), "42s")
-        self.assertEqual(statusline.fmt_dur(60), "1m00s")
-        self.assertEqual(statusline.fmt_dur(2823), "47m03s")
-
-    def test_pct_of_ties_to_even_like_c_printf(self):
-        # awk/C printf "%.0f" rounds half to even; Python's "%.0f" must agree.
-        self.assertEqual(statusline.pct_of(165, 1000), 16)
-        self.assertEqual(statusline.pct_of(175, 1000), 18)
-        self.assertEqual(statusline.pct_of(1, 0), 0)
-
-
-class RateTests(unittest.TestCase):
-    def test_pricing_cache_wins(self):
-        prices = {"some-model": {"in": 7.0, "cr": 0.7, "out": 35.0}}
-        self.assertEqual(statusline.rates("some-model", prices),
-                         {"in": 7.0, "cr": 0.7, "out": 35.0})
-
-    def test_missing_out_rate_defaults_to_five_times_input(self):
-        prices = {"some-model": {"in": 4.0, "cr": 0.4}}
-        self.assertEqual(statusline.rates("some-model", prices)["out"], 20.0)
-
-    def test_family_fallbacks(self):
-        self.assertEqual(statusline.rates("claude-haiku-4-5", {})["in"], 1.0)
-        self.assertEqual(statusline.rates("claude-sonnet-5", {})["in"], 3.0)
-        self.assertEqual(statusline.rates("claude-fable-5", {})["in"], 10.0)
-        self.assertEqual(statusline.rates("claude-opus-5", {})["in"], 5.0)  # default
-
-
-class EarlyExitTests(unittest.TestCase):
-    def test_no_usage_yet_prints_bare_model(self):
-        raw = payload(context_window__current_usage__input_tokens=None)
-        self.assertEqual(statusline.build(raw, NOW), "Opus")
-
-    def test_zero_input_tokens_is_not_treated_as_absent(self):
-        # jq's `//` keeps a genuine 0; a truthiness test here would wrongly exit.
-        raw = payload(context_window__current_usage__input_tokens=0)
-        self.assertNotEqual(statusline.build(raw, NOW), "Opus")
-
-
-class BarTests(unittest.TestCase):
-    def test_uses_first_party_used_percentage(self):
-        out = strip_ansi(statusline.build(payload(), NOW))
-        # 17% -> one filled block: the bar truncates (pct/10), it does not round.
-        self.assertIn("[█░░░░░░░░░] 17% of 200K", out)
-
-    def test_falls_back_to_current_usage_when_percentage_absent(self):
-        raw = payload(context_window__used_percentage=None)
-        # (1000 + 2000 + 17000) / 200000 = 10%
-        self.assertIn("[█░░░░░░░░░] 10% of 200K", strip_ansi(statusline.build(raw, NOW)))
-
-    def test_context_window_size_comes_from_payload(self):
-        raw = payload(context_window__context_window_size=1000000)
-        self.assertIn("of 1M", strip_ansi(statusline.build(raw, NOW)))
-
-    def test_bar_clamps_above_one_hundred_percent(self):
-        raw = payload(context_window__used_percentage=140)
-        self.assertIn("[██████████] 140%", strip_ansi(statusline.build(raw, NOW)))
-
-    def test_cache_hit_rate_excludes_cache_creation(self):
-        # cr=17000 of (1000+2000+17000)=20000 -> 85%, NOT (2000+17000)/20000=95%
-        self.assertIn("85% cached", strip_ansi(statusline.build(payload(), NOW)))
-
-
-class ColorTests(unittest.TestCase):
-    def setUp(self):
-        self._saved = dict(os.environ)
-
-    def tearDown(self):
-        os.environ.clear()
-        os.environ.update(self._saved)
-
-    def test_no_color_suppresses_all_escapes(self):
-        os.environ["NO_COLOR"] = "1"
-        out = statusline.build(payload(), NOW)
-        self.assertEqual(out, strip_ansi(out))
-
-    def test_context_color_thresholds(self):
-        cases = [(10, "\033[32m"), (30, "\033[33m"), (50, "\033[38;5;214m"), (90, "\033[31m")]
-        for pct, expected in cases:
-            out = statusline.build(payload(context_window__used_percentage=pct), NOW)
-            self.assertIn(expected + "[", out, "pct=%d" % pct)
-
-    def test_context_thresholds_are_env_tunable(self):
-        os.environ["CTX_GREEN_MAX"] = "50"
-        out = statusline.build(payload(context_window__used_percentage=45), NOW)
-        self.assertIn("\033[32m[", out)
-
-
-class WarmthTestCase(unittest.TestCase):
-    def setUp(self):
-        self.dir = tempfile.mkdtemp()
-        self.transcript = os.path.join(self.dir, "session.jsonl")
-        self._saved = dict(os.environ)
-        os.environ.pop("CLAUDE_STATUSLINE_CACHE_TTL", None)
-        # Keep the cost tally out of the warmth assertions.
-        os.environ["CLAUDE_STATUSLINE_PRICING"] = os.path.join(self.dir, "no-such-file")
-
-    def tearDown(self):
-        shutil.rmtree(self.dir, ignore_errors=True)
-        os.environ.clear()
-        os.environ.update(self._saved)
-
-    def write(self, entries):
-        with open(self.transcript, "w") as handle:
-            for entry in entries:
-                handle.write(json.dumps(entry) + "\n")
-
-    def usage_line(self, epoch, bucket=None, tokens=0):
-        usage = {"input_tokens": 10, "output_tokens": 5}
-        if bucket:
-            usage["cache_creation"] = {bucket: tokens}
-        return {"type": "assistant", "timestamp": iso(epoch),
-                "message": {"id": "m1", "model": "claude-opus-5", "usage": usage}}
-
-    def bookkeeping_line(self, epoch):
-        return {"type": "system", "timestamp": iso(epoch), "subtype": "mode"}
-
-
-class WarmthTests(WarmthTestCase):
-    def test_one_hour_tier_detected(self):
-        self.write([self.usage_line(NOW - 600, "ephemeral_1h_input_tokens", 5000)])
-        result = statusline.measure_warmth(self.transcript, NOW)
-        self.assertTrue(result.ttl_known)
-        self.assertTrue(result.warm)
-        self.assertEqual(result.remaining, 3600 - 600)
-
-    def test_five_minute_tier_detected(self):
-        self.write([self.usage_line(NOW - 60, "ephemeral_5m_input_tokens", 5000)])
-        result = statusline.measure_warmth(self.transcript, NOW)
-        self.assertEqual(result.remaining, 300 - 60)
-
-    def test_unknown_tier_is_never_guessed(self):
-        # No ephemeral bucket in range -> report elapsed idle, do NOT assume 1h.
-        self.write([self.usage_line(NOW - 900)])
-        result = statusline.measure_warmth(self.transcript, NOW)
-        self.assertFalse(result.ttl_known)
-        self.assertTrue(result.known)
-        self.assertEqual(result.idle, 900)
-        self.assertIn("15m00s idle", strip_ansi(self.render()))
-
-    def test_expired_ttl_reads_cold(self):
-        self.write([self.usage_line(NOW - 4000, "ephemeral_1h_input_tokens", 5000)])
-        result = statusline.measure_warmth(self.transcript, NOW)
-        self.assertTrue(result.ttl_known)
-        self.assertFalse(result.warm)
-
-    def test_cold_cache_suppresses_stale_hit_rate(self):
-        # The last call's hit ratio stops being true once the cache is known dead.
-        self.write([self.usage_line(NOW - 4000, "ephemeral_1h_input_tokens", 5000)])
-        out = strip_ansi(self.render())
-        self.assertIn("COLD", out)
-        self.assertNotIn("cached", out)
-
-    def test_warm_cache_shows_hit_rate(self):
-        self.write([self.usage_line(NOW - 60, "ephemeral_1h_input_tokens", 5000)])
-        out = strip_ansi(self.render())
-        self.assertIn("85% cached", out)
-        self.assertIn("warm 59m00s", out)
-
-    def test_bookkeeping_lines_do_not_rewarm(self):
-        # The whole point of anchoring to the last usage-bearing line: a usage-less
-        # bookkeeping append must not look like a cache rewarm.
-        self.write([
-            self.usage_line(NOW - 4000, "ephemeral_1h_input_tokens", 5000),
-            self.bookkeeping_line(NOW - 1),
-        ])
-        result = statusline.measure_warmth(self.transcript, NOW)
-        self.assertEqual(result.idle, 4000)
-        self.assertFalse(result.warm)
-
-    def test_env_override_wins_over_sniffed_tier(self):
-        os.environ["CLAUDE_STATUSLINE_CACHE_TTL"] = "120"
-        self.write([self.usage_line(NOW - 60, "ephemeral_1h_input_tokens", 5000)])
-        result = statusline.measure_warmth(self.transcript, NOW)
-        self.assertEqual(result.remaining, 60)
-
-    def test_missing_transcript_omits_the_segment(self):
-        result = statusline.measure_warmth(os.path.join(self.dir, "nope.jsonl"), NOW)
-        self.assertFalse(result.known)
-        self.assertFalse(result.ttl_known)
-
-    def test_truncated_final_line_does_not_kill_the_segment(self):
-        # jq --slurp aborted the whole stream here; we skip just the bad line.
-        with open(self.transcript, "w") as handle:
-            handle.write(json.dumps(self.usage_line(NOW - 600, "ephemeral_1h_input_tokens", 5000)) + "\n")
-            handle.write('{"type":"assistant","mess')
-        result = statusline.measure_warmth(self.transcript, NOW)
-        self.assertTrue(result.warm)
-
-    def test_warm_colour_grades_toward_expiry(self):
-        for idle, expected in [(3500, "\033[31m"), (2900, "\033[38;5;214m"),
-                               (2000, "\033[33m"), (60, "\033[32m")]:
-            self.write([self.usage_line(NOW - idle, "ephemeral_1h_input_tokens", 5000)])
-            self.assertIn(expected + "warm", self.render(), "idle=%d" % idle)
-
-    def render(self):
-        return statusline.build(payload(transcript_path=self.transcript), NOW)
-
-
-class TailTests(WarmthTestCase):
-    def test_reads_only_the_tail_window(self):
-        entries = [self.bookkeeping_line(NOW - 5000) for _ in range(500)]
-        entries.append(self.usage_line(NOW - 100, "ephemeral_1h_input_tokens", 1))
-        self.write(entries)
-        lines = statusline.tail_lines(self.transcript, statusline.TAIL_LINES)
-        self.assertEqual(len(lines), statusline.TAIL_LINES)
-
-    def test_usage_line_beyond_the_window_is_invisible(self):
-        entries = [self.usage_line(NOW - 5000, "ephemeral_1h_input_tokens", 1)]
-        entries += [self.bookkeeping_line(NOW - 10) for _ in range(300)]
-        self.write(entries)
-        self.assertFalse(statusline.measure_warmth(self.transcript, NOW).known)
-
-    def test_tail_handles_file_shorter_than_window(self):
-        self.write([self.usage_line(NOW - 10)])
-        self.assertEqual(len(statusline.tail_lines(self.transcript, 200)), 1)
-
-
-class CostTallyTests(unittest.TestCase):
-    def setUp(self):
-        self.dir = tempfile.mkdtemp()
-
-    def tearDown(self):
-        shutil.rmtree(self.dir, ignore_errors=True)
-
-    def write(self, name, entries):
-        path = os.path.join(self.dir, name)
-        parent = os.path.dirname(path)
-        if parent and not os.path.isdir(parent):
-            os.makedirs(parent)
-        with open(path, "w") as handle:
-            for entry in entries:
-                handle.write(json.dumps(entry) + "\n")
-        return path
-
-    def entry(self, message_id, tokens_in=1000000, model="claude-opus-5", **usage):
-        base = dict(usage)
-        base["input_tokens"] = tokens_in
-        return {"type": "assistant", "uuid": "u-" + message_id,
-                "message": {"id": message_id, "model": model, "usage": base}}
-
-    def test_multiple_content_blocks_share_one_message_id(self):
-        # 3 lines, one message: must be counted once, not three times.
-        path = self.write("a.jsonl", [self.entry("m1")] * 3)
-        self.assertAlmostEqual(statusline.tally_cost([path], {}), 5.0)
-
-    def test_dedupe_falls_back_to_uuid_when_id_absent(self):
-        one = self.entry("m1")
-        del one["message"]["id"]
-        two = self.entry("m2")
-        del two["message"]["id"]
-        path = self.write("a.jsonl", [one, two])
-        self.assertAlmostEqual(statusline.tally_cost([path], {}), 10.0)
-
-    def test_dedupe_is_shared_across_files(self):
-        first = self.write("a.jsonl", [self.entry("m1")])
-        second = self.write("b.jsonl", [self.entry("m1")])
-        self.assertAlmostEqual(statusline.tally_cost([first, second], {}), 5.0)
-
-    def test_non_assistant_and_usageless_lines_are_ignored(self):
-        path = self.write("a.jsonl", [
-            {"type": "user", "message": {"id": "x", "model": "claude-opus-5",
-                                         "usage": {"input_tokens": 1000000}}},
-            {"type": "assistant", "message": {"id": "y", "model": "claude-opus-5"}},
-            {"type": "assistant", "message": {"id": "z", "usage": {"input_tokens": 1000000}}},
-        ])
-        self.assertAlmostEqual(statusline.tally_cost([path], {}), 0.0)
-
-    def test_ephemeral_cache_writes_are_multiplied(self):
-        path = self.write("a.jsonl", [self.entry(
-            "m1", tokens_in=0,
-            cache_creation={"ephemeral_1h_input_tokens": 1000000,
-                            "ephemeral_5m_input_tokens": 1000000})])
-        # opus default in=5 -> 1h at 2x (10) + 5m at 1.25x (6.25)
-        self.assertAlmostEqual(statusline.tally_cost([path], {}), 16.25)
-
-    def test_output_tokens_use_the_out_rate(self):
-        path = self.write("a.jsonl", [self.entry("m1", tokens_in=0, output_tokens=1000000)])
-        self.assertAlmostEqual(statusline.tally_cost([path], {}), 25.0)
-
-    def test_nested_subagent_files_are_discovered(self):
-        transcript = self.write("session.jsonl", [self.entry("main")])
-        self.write("session/subagents/agent-1.jsonl", [self.entry("s1")])
-        self.write("session/subagents/nested/agent-2.jsonl", [self.entry("s2")])
-        found = statusline._subagent_files(transcript)
-        self.assertEqual(len(found), 2)
-        self.assertEqual(found, sorted(found))
-
-
-class ReconcileTests(unittest.TestCase):
-    def test_rescales_onto_the_authoritative_total(self):
-        # reconstruction (1+1=2) <= total (10): sub scales to its share of 10.
-        self.assertAlmostEqual(statusline.reconcile(1.0, 1.0, 10.0), 5.0)
-
-    def test_lagging_ledger_is_not_rescaled(self):
-        # Mid-flight fan-out: reconstruction (10) > total (1). Showing the raw
-        # reconstruction is the intended signal; rescaling would clamp `sub` back
-        # to the lump-at-completion behaviour this segment exists to avoid.
-        self.assertAlmostEqual(statusline.reconcile(2.0, 8.0, 1.0), 8.0)
-
-    def test_trivial_subagent_spend_is_omitted(self):
-        self.assertIsNone(statusline.reconcile(10.0, 0.001, 10.0))
-
-    def test_zero_reconstruction_is_omitted(self):
-        self.assertIsNone(statusline.reconcile(0.0, 0.0, 0.0))
-
-    def test_missing_inputs_omit_the_segment(self):
-        self.assertIsNone(statusline.reconcile(None, None, 1.0))
-        self.assertIsNone(statusline.reconcile(1.0, 1.0, None))
-
-
-class CostSplitCacheTests(unittest.TestCase):
-    def setUp(self):
-        self.dir = tempfile.mkdtemp()
-        self.home = os.path.join(self.dir, "home")
-        os.makedirs(os.path.join(self.home, ".claude"))
-        self._saved = dict(os.environ)
-        os.environ["HOME"] = self.home
-        os.environ["CLAUDE_STATUSLINE_PRICING"] = os.path.join(self.dir, "none.json")
-        self.transcript = os.path.join(self.dir, "session.jsonl")
-        with open(self.transcript, "w") as handle:
-            handle.write(json.dumps({
-                "type": "assistant", "uuid": "u1",
-                "message": {"id": "m1", "model": "claude-opus-5",
-                            "usage": {"input_tokens": 1000000}}}) + "\n")
-
-    def tearDown(self):
-        shutil.rmtree(self.dir, ignore_errors=True)
-        os.environ.clear()
-        os.environ.update(self._saved)
-
-    def cache_path(self):
-        return os.path.join(self.home, ".claude", "cache", "statusline",
-                            "session.jsonl.cost")
-
-    def test_writes_and_reuses_the_memo_cache(self):
-        main, sub = statusline.cost_split(self.transcript)
-        self.assertAlmostEqual(main, 5.0)
-        self.assertEqual(sub, 0.0)
-        self.assertTrue(os.path.isfile(self.cache_path()))
-        # Cached line keeps the bash's `fingerprint\tmain\tsub` shape.
-        with open(self.cache_path()) as handle:
-            fields = handle.readline().rstrip("\n").split("\t")
-        self.assertEqual(len(fields), 3)
-        self.assertAlmostEqual(float(fields[1]), 5.0)
-
-    def test_growth_invalidates_the_cache(self):
-        statusline.cost_split(self.transcript)
-        with open(self.transcript, "a") as handle:
-            handle.write(json.dumps({
-                "type": "assistant", "uuid": "u2",
-                "message": {"id": "m2", "model": "claude-opus-5",
-                            "usage": {"input_tokens": 1000000}}}) + "\n")
-        main, _sub = statusline.cost_split(self.transcript)
-        self.assertAlmostEqual(main, 10.0)
-
-    def test_missing_transcript_returns_none(self):
-        self.assertEqual(statusline.cost_split(os.path.join(self.dir, "nope.jsonl")),
-                         (None, None))
-
-
-class CostRenderTests(unittest.TestCase):
-    def test_total_shown_without_split_when_no_subagents(self):
-        out = strip_ansi(statusline.build(payload(), NOW))
-        self.assertIn("cost $1.23", out)
-        self.assertNotIn("|", out)
-
-    def test_absent_cost_omits_the_segment(self):
-        raw = payload(cost__total_cost_usd=None)
-        self.assertNotIn("cost", strip_ansi(statusline.build(raw, NOW)))
-
-
-class RobustnessTests(unittest.TestCase):
-    def test_empty_payload_still_renders_something(self):
-        self.assertEqual(statusline.build({}, NOW), "Claude")
-
-    def test_garbage_field_types_do_not_crash(self):
-        raw = payload(context_window__used_percentage="not-a-number")
-        out = statusline.build(raw, NOW)
-        self.assertIn("Opus", strip_ansi(out))
+        self.assertEqual(statusline.fmt_cost(1.4974), "$1.50")
+
+    def test_countdown_drops_seconds_above_15_minutes(self):
+        self.assertEqual(statusline.fmt_countdown(3206), "53m")
+        self.assertEqual(statusline.fmt_countdown(900), "15m")
+        self.assertEqual(statusline.fmt_countdown(899), "14m59s")
+        self.assertEqual(statusline.fmt_countdown(42), "42s")
+        self.assertEqual(statusline.fmt_countdown(-5), "0s")
+
+    def test_fmt_reset(self):
+        self.assertEqual(statusline.fmt_reset(42 * 60 + 59), "42m")
+        self.assertEqual(statusline.fmt_reset(12600), "3h30")
+        self.assertEqual(statusline.fmt_reset(181800), "2d2h")
+
+
+class AutocompactWindowTests(unittest.TestCase):
+    def test_recovers_400k_from_real_payload(self):
+        self.assertEqual(statusline.autocompact_window(102596, 26, 1e6), 400000)
+
+    # Claude Code's rounding of used_percentage is observed, not documented: check
+    # both half-up (JavaScript Math.round) and Python's half-to-even.
+    ROUNDINGS = (lambda x: int(x + 0.5), round)
+
+    def sweep(self, window, size, start, stop=None, step=500):
+        """{used: result} for every whole-number rounding, from `start` tokens up."""
+        stop = stop or window
+        out = {}
+        for rnd in self.ROUNDINGS:
+            for used in range(start, stop, step):
+                pct = rnd(used * 100.0 / window)
+                out.setdefault(used, set()).add(statusline.autocompact_window(used, pct, size))
+        return out
+
+    def test_400k_is_never_wrong_and_certain_above_18k(self):
+        for used, results in self.sweep(400000, 1e6, 1000).items():
+            self.assertTrue(results <= {400000, None}, (used, results))
+            if used > 18000:
+                self.assertEqual(results, {400000}, used)
+
+    def test_autocompact_off_never_draws_a_marker(self):
+        # Full window as the compact window: early ambiguity must give None, never 800K/900K.
+        for used, results in self.sweep(1000000, 1e6, 1000).items():
+            self.assertTrue(results <= {1000000, None}, (used, results))
+
+    def test_non_round_window_stays_close(self):
+        for used, results in self.sweep(167000, 2e5, 30000).items():
+            for r in results - {None}:
+                self.assertLessEqual(abs(r - 167000), 6000, (used, r))
+        self.assertEqual(statusline.autocompact_window(83500, 50, 2e5), 167000)
+
+    def test_fractional_percentage_is_used_directly(self):
+        self.assertAlmostEqual(statusline.autocompact_window(100000, 25.0001, 1e6), 399998.4, 0)
+
+    def test_unknown_when_no_usage(self):
+        self.assertIsNone(statusline.autocompact_window(0, 0, 1e6))
+        self.assertIsNone(statusline.autocompact_window(1000, None, 1e6))
+
+
+class LineTests(unittest.TestCase):
+    def test_full_line_in_order(self):
+        self.assertEqual(
+            render(payload()),
+            "Opus 5.5 [██░░░░░░┃░░░░░░░░░░░] 103K/400K · warm 53m · $1.50 · " + LIMITS)
+
+    def test_limits_right_aligned_to_columns(self):
+        out = render(payload(), cols=120)
+        self.assertEqual(len(out), 120 - statusline.RIGHT_MARGIN)
+        self.assertRegex(out, r"\$1\.50 {3,}" + re.escape(LIMITS) + "$")
+        colored = statusline.build(payload(), NOW, statusline.Palette(True), cols=120)
+        self.assertEqual(statusline.visible_len(colored), len(out))
+
+    def test_limits_follow_when_too_narrow(self):
+        self.assertTrue(render(payload(), cols=70).endswith("$1.50 · " + LIMITS))
+
+    def test_marker_is_at_compact_point_on_full_window_bar(self):
+        bar = re.search(r"\[(.*)\]", render(payload())).group(1)
+        self.assertEqual(len(bar), statusline.BAR_CELLS)
+        self.assertEqual(bar.index("┃"), 8)  # 400K of 1M = 40% of 20 cells
+
+    def test_no_marker_when_autocompact_off(self):
+        out = render(payload(context_window__used_percentage=10))
+        self.assertNotIn("┃", out)
+        self.assertIn("103K/1M", out)
+
+    def test_model_only_before_first_response(self):
+        self.assertEqual(render(payload(context_window__total_input_tokens=None)), "Opus 5.5")
+
+    def test_effort_and_fast_only_when_not_default(self):
+        out = render(payload(effort__level="high", fast_mode=True))
+        self.assertTrue(out.startswith("Opus 5.5·high·fast "))
+        self.assertTrue(render(payload()).startswith("Opus 5.5 ["))
+
+    def test_cold(self):
+        out = render(payload(prompt_cache__warm=False, prompt_cache__expires_at=NOW - 10))
+        self.assertIn(" · COLD · ", out)
+
+    def test_no_cache_segment_before_caching_observed(self):
+        out = render(payload(prompt_cache__warm=False, prompt_cache__caching_observed=False))
+        self.assertNotIn("COLD", out)
+        self.assertNotIn("warm", out)
+
+    def test_past_expiry_is_cold_even_if_warm_flag_lags(self):
+        out = render(payload(prompt_cache__expires_at=NOW - 1))
+        self.assertIn(" · COLD · ", out)
+        self.assertNotIn("warm", out)
+
+    def test_no_marker_early_when_ambiguous(self):
+        out = render(payload(context_window__total_input_tokens=6000,
+                             context_window__used_percentage=2))
+        self.assertNotIn("┃", out)
+        self.assertIn("6K/1M", out)
+
+    def test_countdown_shows_seconds_near_expiry(self):
+        self.assertIn("warm 4m12s", render(payload(prompt_cache__expires_at=NOW + 252)))
+
+    def test_unexpected_miss_shown_for_ten_minutes_with_cause(self):
+        raw = payload(prompt_cache__last_miss_at=NOW - 60,
+                      prompt_cache__last_miss_cause={"causes": ["tools_added"]})
+        self.assertIn("$1.50 · 1 unexpected miss [tools_added] · 5h", render(raw))
+        raw["prompt_cache"]["last_miss_at"] = NOW - 601
+        self.assertNotIn("miss", render(raw))
+
+    def test_expected_misses_not_shown(self):
+        raw = payload(prompt_cache__last_miss_at=NOW - 60, prompt_cache__expected_rebuilds=1)
+        self.assertNotIn("miss", render(raw))
+
+    def test_limit_color_is_pace_toward_reset(self):
+        c = statusline.Palette(True)
+        color = lambda pct, left, length=18000: statusline.limit_color(pct, left, length, c)
+        self.assertEqual(color(7, 12600), c.GREEN)    # 7% at 30% through -> 23%
+        self.assertEqual(color(40, 12600), c.RED)     # 40% at 30% through -> 133%
+        self.assertEqual(color(80, 600), c.YELLOW)    # 80% with 10 min left -> 83%
+        self.assertEqual(color(95, 300), c.AMBER)     # 95% with 5 min left -> 97%
+        self.assertEqual(color(2, 17700), c.GREEN)    # first minutes: floor, not 120%
+        self.assertEqual(color(30, 17700), c.RED)     # 30% in minutes is still a burn
+        self.assertEqual(color(80, None), c.YELLOW)   # no reset time: usage as is
+        self.assertEqual(color(92, None, None), c.AMBER)
+
+    def test_limit_segments_colored(self):
+        c = statusline.Palette(True)
+        out = statusline.build(payload(), NOW, c, cols=0)
+        self.assertIn(c.GREEN + "5h 7% 3h30", out)
+        self.assertIn(c.GREEN + "7d 10% 2d2h", out)
+
+    def test_limit_without_future_reset_shows_percentage_only(self):
+        out = render(payload(rate_limits__five_hour__resets_at=NOW - 5,
+                             rate_limits__seven_day__resets_at=None))
+        self.assertTrue(out.endswith("$1.50 · 5h 7% · 7d 10%"))
+
+    def test_context_color_uses_compact_relative_percentage(self):
+        colors = statusline.Palette(True)
+        self.assertIn(colors.YELLOW + "[", statusline.build(payload(), NOW, colors))
+        hot = payload(context_window__total_input_tokens=300000,
+                      context_window__used_percentage=75)
+        self.assertIn(colors.RED + "[", statusline.build(hot, NOW, colors))
+
+    def test_no_color(self):
+        out = statusline.build(payload(), NOW, statusline.Palette(False))
+        self.assertNotIn("\033", out)
+
+
+class MainTests(unittest.TestCase):
+    def run_main(self, stdin_text):
+        old_in, old_out = sys.stdin, sys.stdout
+        sys.stdin, sys.stdout = io.StringIO(stdin_text), io.StringIO()
+        try:
+            code = statusline.main()
+            return code, sys.stdout.getvalue()
+        finally:
+            sys.stdin, sys.stdout = old_in, old_out
+
+    def test_garbage_input_degrades_and_exits_zero(self):
+        self.assertEqual(self.run_main("not json"), (0, "Claude"))
+
+    def test_exception_after_model_read_prints_real_model_name(self):
+        original = statusline.build
+        statusline.build = lambda raw, now: 1 / 0
+        try:
+            self.assertEqual(self.run_main(json.dumps(payload())), (0, "Opus 5.5"))
+        finally:
+            statusline.build = original
+
+    def test_malformed_fields_degrade_to_model_name(self):
+        raw = payload(context_window="oops", prompt_cache=["x"], rate_limits=5)
+        code, out = self.run_main(json.dumps(raw))
+        self.assertEqual(code, 0)
+        self.assertEqual(strip_ansi(out), "Opus 5.5")
 
 
 if __name__ == "__main__":
