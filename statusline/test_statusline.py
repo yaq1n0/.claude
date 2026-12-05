@@ -43,8 +43,8 @@ def payload(**overrides):
             "last_miss_at": NOW - 4000, "last_miss_cause": None,
         },
         "cost": {"total_cost_usd": 1.4974},
-        "rate_limits": {"five_hour": {"used_percentage": 7},
-                        "seven_day": {"used_percentage": 10}},
+        "rate_limits": {"five_hour": {"used_percentage": 7, "resets_at": NOW + 12600},
+                        "seven_day": {"used_percentage": 10, "resets_at": NOW + 181800}},
     }
     for dotted, value in overrides.items():
         keys = dotted.split("__")
@@ -58,8 +58,12 @@ def payload(**overrides):
     return base
 
 
-def render(raw):
-    return strip_ansi(statusline.build(raw, NOW))
+LIMITS = "5h 7% 3h30 · 7d 10% 2d2h"
+
+
+def render(raw, cols=0):
+    """cols=0: no alignment, limits follow after a separator."""
+    return strip_ansi(statusline.build(raw, NOW, cols=cols))
 
 
 class FormatterTests(unittest.TestCase):
@@ -82,6 +86,11 @@ class FormatterTests(unittest.TestCase):
         self.assertEqual(statusline.fmt_countdown(899), "14m59s")
         self.assertEqual(statusline.fmt_countdown(42), "42s")
         self.assertEqual(statusline.fmt_countdown(-5), "0s")
+
+    def test_fmt_reset(self):
+        self.assertEqual(statusline.fmt_reset(42 * 60 + 59), "42m")
+        self.assertEqual(statusline.fmt_reset(12600), "3h30")
+        self.assertEqual(statusline.fmt_reset(181800), "2d2h")
 
 
 class AutocompactWindowTests(unittest.TestCase):
@@ -131,7 +140,17 @@ class LineTests(unittest.TestCase):
     def test_full_line_in_order(self):
         self.assertEqual(
             render(payload()),
-            "Opus 5.5 [██░░░░░░┃░░░░░░░░░░░] 103K/400K · warm 53m · $1.50")
+            "Opus 5.5 [██░░░░░░┃░░░░░░░░░░░] 103K/400K · warm 53m · $1.50 · " + LIMITS)
+
+    def test_limits_right_aligned_to_columns(self):
+        out = render(payload(), cols=120)
+        self.assertEqual(len(out), 120 - statusline.RIGHT_MARGIN)
+        self.assertRegex(out, r"\$1\.50 {3,}" + re.escape(LIMITS) + "$")
+        colored = statusline.build(payload(), NOW, statusline.Palette(True), cols=120)
+        self.assertEqual(statusline.visible_len(colored), len(out))
+
+    def test_limits_follow_when_too_narrow(self):
+        self.assertTrue(render(payload(), cols=70).endswith("$1.50 · " + LIMITS))
 
     def test_marker_is_at_compact_point_on_full_window_bar(self):
         bar = re.search(r"\[(.*)\]", render(payload())).group(1)
@@ -177,7 +196,7 @@ class LineTests(unittest.TestCase):
     def test_unexpected_miss_shown_for_ten_minutes_with_cause(self):
         raw = payload(prompt_cache__last_miss_at=NOW - 60,
                       prompt_cache__last_miss_cause={"causes": ["tools_added"]})
-        self.assertTrue(render(raw).endswith("$1.50 · 1 unexpected miss [tools_added]"))
+        self.assertIn("$1.50 · 1 unexpected miss [tools_added] · 5h", render(raw))
         raw["prompt_cache"]["last_miss_at"] = NOW - 601
         self.assertNotIn("miss", render(raw))
 
@@ -185,14 +204,28 @@ class LineTests(unittest.TestCase):
         raw = payload(prompt_cache__last_miss_at=NOW - 60, prompt_cache__expected_rebuilds=1)
         self.assertNotIn("miss", render(raw))
 
-    def test_limits_only_at_75_percent(self):
-        self.assertNotIn("5h", render(payload()))
-        out = render(payload(rate_limits__five_hour__used_percentage=82,
-                             rate_limits__seven_day__used_percentage=91))
-        self.assertTrue(out.endswith("· 5h 82% · 7d 91%"))
-        colors = statusline.Palette(True)
-        near = payload(rate_limits__five_hour__used_percentage=89.7)
-        self.assertIn(colors.RED + "5h 90%", statusline.build(near, NOW, colors))
+    def test_limit_color_is_pace_toward_reset(self):
+        c = statusline.Palette(True)
+        color = lambda pct, left, length=18000: statusline.limit_color(pct, left, length, c)
+        self.assertEqual(color(7, 12600), c.GREEN)    # 7% at 30% through -> 23%
+        self.assertEqual(color(40, 12600), c.RED)     # 40% at 30% through -> 133%
+        self.assertEqual(color(80, 600), c.YELLOW)    # 80% with 10 min left -> 83%
+        self.assertEqual(color(95, 300), c.AMBER)     # 95% with 5 min left -> 97%
+        self.assertEqual(color(2, 17700), c.GREEN)    # first minutes: floor, not 120%
+        self.assertEqual(color(30, 17700), c.RED)     # 30% in minutes is still a burn
+        self.assertEqual(color(80, None), c.YELLOW)   # no reset time: usage as is
+        self.assertEqual(color(92, None, None), c.AMBER)
+
+    def test_limit_segments_colored(self):
+        c = statusline.Palette(True)
+        out = statusline.build(payload(), NOW, c, cols=0)
+        self.assertIn(c.GREEN + "5h 7% 3h30", out)
+        self.assertIn(c.GREEN + "7d 10% 2d2h", out)
+
+    def test_limit_without_future_reset_shows_percentage_only(self):
+        out = render(payload(rate_limits__five_hour__resets_at=NOW - 5,
+                             rate_limits__seven_day__resets_at=None))
+        self.assertTrue(out.endswith("$1.50 · 5h 7% · 7d 10%"))
 
     def test_context_color_uses_compact_relative_percentage(self):
         colors = statusline.Palette(True)

@@ -3,9 +3,9 @@
 # JSON payload Claude Code pipes to stdin, plus the clock for the countdown. No
 # transcript reading, no cache files, no pricing table.
 #
-#   Opus 5.5 [██░░░░░░┃░░░░░░░░░░░] 103K/400K · warm 53m · $1.50
+#   Opus 5.5 [██░░░░░░┃░░░░░░░░░░░] 103K/400K · warm 53m · $1.50      5h 7% 3h30 · 7d 10% 2d2h
 #
-# Segments, in order (the last two appear only when something needs attention):
+# Segments, in order (misses appears only when something needs attention):
 #   model      display name; effort/fast appended only when not the default
 #   context    bar = the FULL context window; ┃ = the auto-compact point.
 #              Text is tokens in context / auto-compact window. Colored by
@@ -15,7 +15,11 @@
 #              or COLD once it has expired
 #   cost       session cost, as Claude Code reports it
 #   misses     cache misses Claude Code did not expect, for 10 min after one
-#   limits     5h / 7d / spend limits, only at 75%+
+#   limits     right-aligned: 5h / 7d / spend limit used, then time until it
+#              resets. Colored by pace: the usage projected at reset if you keep
+#              going at this window's rate so far (see limit_color). Aligned to
+#              $COLUMNS, which Claude Code sets; if the line is too narrow (or
+#              COLUMNS is unset) they follow the rest after a separator instead.
 #
 # The subagent cost split this script used to reconstruct from transcripts was
 # removed: it was for after-the-fact analysis, not live decisions. It is in git
@@ -31,12 +35,18 @@
 
 import json
 import os
+import re
 import sys
 import time
 
 BAR_CELLS = 20
 MISS_SHOW_SECONDS = 600
-LIMIT_SHOW_PCT = 75
+LIMIT_WINDOWS = (("five_hour", "5h", 5 * 3600), ("seven_day", "7d", 7 * 86400),
+                 ("spend_limit", "spend", None))  # spend: period not in payload
+# Early in a window the projection is noise (2% in the first 5 minutes would
+# project to 120%), so count at least this much of the window as elapsed.
+MIN_ELAPSED = 0.25
+RIGHT_MARGIN = 2  # columns left free at the right edge
 
 
 def dig(obj, *path):
@@ -101,6 +111,23 @@ def fmt_countdown(seconds):
     if seconds >= 60:
         return "%dm%02ds" % (seconds // 60, seconds % 60)
     return "%ds" % seconds
+
+
+def fmt_reset(seconds):
+    """Time until a limit resets: 42m, 3h30, 2d2h."""
+    minutes = max(0, int(seconds)) // 60
+    if minutes < 60:
+        return "%dm" % minutes
+    if minutes < 1440:
+        return "%dh%02d" % (minutes // 60, minutes % 60)
+    return "%dd%dh" % (minutes // 1440, minutes % 1440 // 60)
+
+
+ANSI = re.compile(r"\033\[[0-9;]*m")
+
+
+def visible_len(text):
+    return len(ANSI.sub("", text))
 
 
 # ---------------------------------------------------------------------------
@@ -231,24 +258,52 @@ def miss_segment(raw, now, c):
     return "%s%s%s" % (c.AMBER, text, c.R)
 
 
-def limit_segments(raw, c):
+def limit_color(pct, left, length, c):
+    """Green = safe, red = danger. With a reset time, judge the projected usage at
+    reset (high usage with long to go is worse than the same usage about to reset);
+    without one, judge usage as it stands. Green <75 · yellow <90 · amber <100 ·
+    red at 100+ (on course to hit the limit, or already there)."""
+    if left is not None and length:
+        elapsed = min(1.0, max(MIN_ELAPSED, 1 - left / float(length)))
+        pct = pct / elapsed
+    if pct >= 100:
+        return c.RED
+    if pct >= 90:
+        return c.AMBER
+    if pct >= 75:
+        return c.YELLOW
+    return c.GREEN
+
+
+def limit_segments(raw, now, c):
     out = []
     limits = raw.get("rate_limits")
     if not isinstance(limits, dict):
         return out
-    for key, label in (("five_hour", "5h"), ("seven_day", "7d"), ("spend_limit", "spend")):
+    for key, label, length in LIMIT_WINDOWS:
         pct = num(dig(limits, key, "used_percentage"))
         if pct is None:
             continue
-        pct = int(pct + 0.5)
-        if pct >= LIMIT_SHOW_PCT:
-            color = c.RED if pct >= 90 else c.AMBER
-            out.append("%s%s %d%%%s" % (color, label, pct, c.R))
+        resets = num(dig(limits, key, "resets_at"))
+        left = resets - now if resets is not None and resets > now else None
+        text = "%s %d%%" % (label, int(pct + 0.5))
+        if left is not None:
+            text += " " + fmt_reset(left)
+        out.append("%s%s%s" % (limit_color(pct, left, length, c), text, c.R))
     return out
 
 
-def build(raw, now, colors=None):
+def terminal_columns():
+    try:
+        return int(os.environ.get("COLUMNS", ""))
+    except ValueError:
+        return 0
+
+
+def build(raw, now, colors=None, cols=None):
     c = colors or Palette(not os.environ.get("NO_COLOR"))
+    cols = terminal_columns() if cols is None else cols
+    sep = " %s·%s " % (c.DIM, c.R)
     head = model_segment(raw, c)
     ctx = context_segment(raw, c)
     # No usage yet (before the first API call) -> model only.
@@ -264,8 +319,15 @@ def build(raw, now, colors=None):
     miss = miss_segment(raw, now, c)
     if miss:
         parts.append(miss)
-    parts.extend(limit_segments(raw, c))
-    return (" %s·%s " % (c.DIM, c.R)).join(parts)
+    left = sep.join(parts)
+    limits = limit_segments(raw, now, c)
+    if not limits:
+        return left
+    right = sep.join(limits)
+    gap = cols - RIGHT_MARGIN - visible_len(left) - visible_len(right)
+    if gap >= 3:
+        return left + " " * gap + right
+    return left + sep + right
 
 
 def dump(raw):
