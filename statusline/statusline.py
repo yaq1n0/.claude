@@ -11,7 +11,8 @@
 #              Text is tokens in context / auto-compact window. Colored by
 #              used_percentage, which Claude Code measures against the
 #              auto-compact window (since 2.1.336), not the full window, on a
-#              smooth green -> yellow -> amber -> red gradient (see CTX_STOPS).
+#              smooth green -> yellow -> amber -> red gradient (see
+#              GRADIENT_STOPS, shared by every segment coloured by danger).
 #   cache      warm countdown to prompt-cache expiry (seconds shown under 15m),
 #              or COLD once it has expired
 #   cost       session cost, as Claude Code reports it
@@ -77,9 +78,9 @@ def env_int(name, default):
 
 
 class Palette(object):
-    NAMES = ("R", "B", "DIM", "GREEN", "YELLOW", "AMBER", "RED", "CYAN")
-    CODES = ("\033[0m", "\033[1m", "\033[2m", "\033[32m", "\033[33m",
-             "\033[38;5;214m", "\033[31m", "\033[36m")
+    NAMES = ("R", "B", "DIM", "AMBER", "RED", "CYAN")
+    CODES = ("\033[0m", "\033[1m", "\033[2m", "\033[38;5;214m", "\033[31m",
+             "\033[36m")
 
     def __init__(self, enabled, truecolor=None):
         for name, code in zip(self.NAMES, self.CODES):
@@ -196,10 +197,13 @@ def model_segment(raw, c):
     return text
 
 
-# Colour stops for the context bar, as fractions of CTX_RED_AT (default 70: % of
-# the auto-compact window at which the bar is fully red). The colour is linearly
-# interpolated between neighbouring stops, so it shifts smoothly as context grows.
-CTX_STOPS = (
+# ---------------------------------------------------------------------------
+# danger gradient: every "how close to trouble" colour (context, cache countdown,
+# limits) comes from here, so they read as one scale.
+# ---------------------------------------------------------------------------
+# Stops on a 0 (safe) .. 1 (danger) scale; the colour is linearly interpolated
+# between neighbouring stops, so it shifts smoothly rather than in bands.
+GRADIENT_STOPS = (
     (0.00, (80, 200, 90)),    # green
     (0.45, (225, 205, 60)),   # yellow
     (0.75, (255, 160, 30)),   # amber
@@ -207,19 +211,24 @@ CTX_STOPS = (
 )
 
 
-def context_rgb(pct):
-    """RGB for a % of the auto-compact window, on the CTX_STOPS gradient."""
-    red_at = max(1, env_int("CTX_RED_AT", 70))
-    x = min(1.0, max(0.0, pct / float(red_at)))
-    for (x0, c0), (x1, c1) in zip(CTX_STOPS, CTX_STOPS[1:]):
+def gradient_rgb(value, safe, danger):
+    """RGB for value on the gradient: green at `safe`, red at `danger`, clamped
+    beyond either. Works in either direction (danger may be below safe)."""
+    x = min(1.0, max(0.0, (value - safe) / float(danger - safe)))
+    for (x0, c0), (x1, c1) in zip(GRADIENT_STOPS, GRADIENT_STOPS[1:]):
         if x <= x1:
             t = (x - x0) / (x1 - x0)
             return tuple(int(round(a + (b - a) * t)) for a, b in zip(c0, c1))
-    return CTX_STOPS[-1][1]
+    return GRADIENT_STOPS[-1][1]
+
+
+def danger_color(value, safe, danger, c):
+    return c.rgb(*gradient_rgb(value, safe, danger))
 
 
 def context_color(pct, c):
-    return c.rgb(*context_rgb(pct))
+    # % of the auto-compact window: green when empty, red at CTX_RED_AT (default 70).
+    return danger_color(pct, 0, max(1, env_int("CTX_RED_AT", 70)), c)
 
 
 def context_segment(raw, c):
@@ -255,14 +264,8 @@ def cache_segment(raw, now, c):
     left = None if expires is None else expires - now
     # Past expires_at counts as cold even if `warm` has not caught up yet.
     if pc.get("warm") is True and left is not None and left > 0:
-        if left < 300:
-            color = c.RED
-        elif left < 900:
-            color = c.AMBER
-        elif left < 1800:
-            color = c.YELLOW
-        else:
-            color = c.GREEN
+        # Green with 30 min or more left, red at 5 min.
+        color = danger_color(left, 1800, 300, c)
         return "%swarm %s%s" % (color, fmt_countdown(left), c.R)
     expired = pc.get("warm") is True and left is not None and left <= 0
     if expired or (pc.get("warm") is False and pc.get("caching_observed") is True):
@@ -288,20 +291,14 @@ def miss_segment(raw, now, c):
 
 
 def limit_color(pct, left, length, c):
-    """Green = safe, red = danger. With a reset time, judge the projected usage at
-    reset (high usage with long to go is worse than the same usage about to reset);
-    without one, judge usage as it stands. Green <75 · yellow <90 · amber <100 ·
-    red at 100+ (on course to hit the limit, or already there)."""
+    """With a reset time, judge the projected usage at reset (high usage with long
+    to go is worse than the same usage about to reset); without one, judge usage
+    as it stands. Green at 60% or less, red at 100% (on course to hit the limit,
+    or already there); yellow around 78%, amber around 90%."""
     if left is not None and length:
         elapsed = min(1.0, max(MIN_ELAPSED, 1 - left / float(length)))
         pct = pct / elapsed
-    if pct >= 100:
-        return c.RED
-    if pct >= 90:
-        return c.AMBER
-    if pct >= 75:
-        return c.YELLOW
-    return c.GREEN
+    return danger_color(pct, 60, 100, c)
 
 
 def limit_segments(raw, now, c):
