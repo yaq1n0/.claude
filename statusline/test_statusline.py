@@ -205,22 +205,37 @@ class LineTests(unittest.TestCase):
         self.assertNotIn("miss", render(raw))
 
     def test_limit_color_is_pace_toward_reset(self):
-        c = statusline.Palette(True)
+        c = statusline.Palette(True, truecolor=True)
         color = lambda pct, left, length=18000: statusline.limit_color(pct, left, length, c)
-        self.assertEqual(color(7, 12600), c.GREEN)    # 7% at 30% through -> 23%
-        self.assertEqual(color(40, 12600), c.RED)     # 40% at 30% through -> 133%
-        self.assertEqual(color(80, 600), c.YELLOW)    # 80% with 10 min left -> 83%
-        self.assertEqual(color(95, 300), c.AMBER)     # 95% with 5 min left -> 97%
-        self.assertEqual(color(2, 17700), c.GREEN)    # first minutes: floor, not 120%
-        self.assertEqual(color(30, 17700), c.RED)     # 30% in minutes is still a burn
-        self.assertEqual(color(80, None), c.YELLOW)   # no reset time: usage as is
-        self.assertEqual(color(92, None, None), c.AMBER)
+        at = lambda projected: statusline.danger_color(projected, 60, 100, c)
+        green, red = at(0), at(100)
+        self.assertEqual(color(7, 12600), green)       # 7% at 30% through -> 23%
+        self.assertEqual(color(40, 12600), red)        # 40% at 30% through -> 133%
+        self.assertEqual(color(80, 600), at(80 / (1 - 600 / 18000.0)))  # ~83%: yellow
+        self.assertEqual(color(95, 300), at(95 / (1 - 300 / 18000.0)))  # ~97%: amber-red
+        self.assertEqual(color(2, 17700), green)       # first minutes: floor, not 120%
+        self.assertEqual(color(30, 17700), red)        # 30% in minutes is still a burn
+        self.assertEqual(color(80, None), at(80))      # no reset time: usage as is
+        self.assertEqual(color(92, None, None), at(92))
 
     def test_limit_segments_colored(self):
-        c = statusline.Palette(True)
+        c = statusline.Palette(True, truecolor=True)
+        green = statusline.danger_color(0, 60, 100, c)
         out = statusline.build(payload(), NOW, c, cols=0)
-        self.assertIn(c.GREEN + "5h 7% 3h30", out)
-        self.assertIn(c.GREEN + "7d 10% 2d2h", out)
+        self.assertIn(green + "5h 7% 3h30", out)
+        self.assertIn(green + "7d 10% 2d2h", out)
+
+    def test_cache_countdown_on_gradient(self):
+        c = statusline.Palette(True, truecolor=True)
+        green = statusline.danger_color(0, 0, 1, c)
+        red = statusline.danger_color(1, 0, 1, c)
+        cache = lambda left: statusline.cache_segment(
+            payload(prompt_cache__expires_at=NOW + left), NOW, c)
+        self.assertTrue(cache(3000).startswith(green + "warm 50m"))
+        self.assertTrue(cache(120).startswith(red + "warm 2m00s"))
+        mid = statusline.danger_color(900, 1800, 300, c)
+        self.assertTrue(cache(900).startswith(mid + "warm 15m"))
+        self.assertNotIn(mid, (green, red))
 
     def test_limit_without_future_reset_shows_percentage_only(self):
         out = render(payload(rate_limits__five_hour__resets_at=NOW - 5,
@@ -228,11 +243,33 @@ class LineTests(unittest.TestCase):
         self.assertTrue(out.endswith("$1.50 · 5h 7% · 7d 10%"))
 
     def test_context_color_uses_compact_relative_percentage(self):
-        colors = statusline.Palette(True)
-        self.assertIn(colors.YELLOW + "[", statusline.build(payload(), NOW, colors))
+        c = statusline.Palette(True, truecolor=True)
+        # 26% of the auto-compact window (not 10% of the full one).
+        self.assertIn(statusline.danger_color(26, 0, 70, c) + "[",
+                      statusline.build(payload(), NOW, c))
         hot = payload(context_window__total_input_tokens=300000,
                       context_window__used_percentage=75)
-        self.assertIn(colors.RED + "[", statusline.build(hot, NOW, colors))
+        self.assertIn(statusline.danger_color(1, 0, 1, c) + "[",
+                      statusline.build(hot, NOW, c))
+
+    def test_gradient_is_smooth_clamped_and_reversible(self):
+        rgb = statusline.gradient_rgb
+        stops = statusline.GRADIENT_STOPS
+        self.assertEqual(rgb(0, 0, 70), stops[0][1])
+        self.assertEqual(rgb(70, 0, 70), stops[-1][1])
+        self.assertEqual(rgb(150, 0, 70), stops[-1][1])
+        self.assertEqual(rgb(-5, 0, 70), stops[0][1])
+        # danger below safe (countdowns): 30 min green, 5 min red.
+        self.assertEqual(rgb(3600, 1800, 300), stops[0][1])
+        self.assertEqual(rgb(60, 1800, 300), stops[-1][1])
+        # Adjacent steps differ by a few RGB units, never a jump.
+        for pct in range(0, 70):
+            step = max(abs(a - b) for a, b in zip(rgb(pct, 0, 70), rgb(pct + 1, 0, 70)))
+            self.assertLessEqual(step, 12, pct)
+
+    def test_256_colour_fallback(self):
+        c = statusline.Palette(True, truecolor=False)
+        self.assertEqual(c.rgb(255, 0, 0), "\033[38;5;196m")
 
     def test_no_color(self):
         out = statusline.build(payload(), NOW, statusline.Palette(False))
