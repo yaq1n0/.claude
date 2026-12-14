@@ -10,7 +10,8 @@
 #   context    bar = the FULL context window; ┃ = the auto-compact point.
 #              Text is tokens in context / auto-compact window. Colored by
 #              used_percentage, which Claude Code measures against the
-#              auto-compact window (since 2.1.336), not the full window.
+#              auto-compact window (since 2.1.336), not the full window, on a
+#              smooth green -> yellow -> amber -> red gradient (see CTX_STOPS).
 #   cache      warm countdown to prompt-cache expiry (seconds shown under 15m),
 #              or COLD once it has expired
 #   cost       session cost, as Claude Code reports it
@@ -80,9 +81,23 @@ class Palette(object):
     CODES = ("\033[0m", "\033[1m", "\033[2m", "\033[32m", "\033[33m",
              "\033[38;5;214m", "\033[31m", "\033[36m")
 
-    def __init__(self, enabled):
+    def __init__(self, enabled, truecolor=None):
         for name, code in zip(self.NAMES, self.CODES):
             setattr(self, name, code if enabled else "")
+        self.enabled = enabled
+        if truecolor is None:
+            truecolor = os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit")
+        self.truecolor = truecolor
+
+    def rgb(self, r, g, b):
+        """Foreground escape for an RGB colour: 24-bit where the terminal says it
+        supports it (COLORTERM), else the nearest cell of the 256-colour cube."""
+        if not self.enabled:
+            return ""
+        if self.truecolor:
+            return "\033[38;2;%d;%d;%dm" % (r, g, b)
+        level = [int(round(v / 255.0 * 5)) for v in (r, g, b)]
+        return "\033[38;5;%dm" % (16 + 36 * level[0] + 6 * level[1] + level[2])
 
 
 # ---------------------------------------------------------------------------
@@ -181,16 +196,30 @@ def model_segment(raw, c):
     return text
 
 
+# Colour stops for the context bar, as fractions of CTX_RED_AT (default 70: % of
+# the auto-compact window at which the bar is fully red). The colour is linearly
+# interpolated between neighbouring stops, so it shifts smoothly as context grows.
+CTX_STOPS = (
+    (0.00, (80, 200, 90)),    # green
+    (0.45, (225, 205, 60)),   # yellow
+    (0.75, (255, 160, 30)),   # amber
+    (1.00, (230, 55, 55)),    # red
+)
+
+
+def context_rgb(pct):
+    """RGB for a % of the auto-compact window, on the CTX_STOPS gradient."""
+    red_at = max(1, env_int("CTX_RED_AT", 70))
+    x = min(1.0, max(0.0, pct / float(red_at)))
+    for (x0, c0), (x1, c1) in zip(CTX_STOPS, CTX_STOPS[1:]):
+        if x <= x1:
+            t = (x - x0) / (x1 - x0)
+            return tuple(int(round(a + (b - a) * t)) for a, b in zip(c0, c1))
+    return CTX_STOPS[-1][1]
+
+
 def context_color(pct, c):
-    # % of the auto-compact window. Defaults: green <=20 · yellow <=40 ·
-    # amber <=60 · red above. Tunable with CTX_*_MAX.
-    if pct <= env_int("CTX_GREEN_MAX", 20):
-        return c.GREEN
-    if pct <= env_int("CTX_YELLOW_MAX", 40):
-        return c.YELLOW
-    if pct <= env_int("CTX_AMBER_MAX", 60):
-        return c.AMBER
-    return c.RED
+    return c.rgb(*context_rgb(pct))
 
 
 def context_segment(raw, c):

@@ -228,11 +228,28 @@ class LineTests(unittest.TestCase):
         self.assertTrue(out.endswith("$1.50 · 5h 7% · 7d 10%"))
 
     def test_context_color_uses_compact_relative_percentage(self):
-        colors = statusline.Palette(True)
-        self.assertIn(colors.YELLOW + "[", statusline.build(payload(), NOW, colors))
+        colors = statusline.Palette(True, truecolor=True)
+        # 26% of the auto-compact window: between green and yellow.
+        r, g, b = statusline.context_rgb(26)
+        self.assertIn(colors.rgb(r, g, b) + "[", statusline.build(payload(), NOW, colors))
         hot = payload(context_window__total_input_tokens=300000,
                       context_window__used_percentage=75)
-        self.assertIn(colors.RED + "[", statusline.build(hot, NOW, colors))
+        self.assertIn(colors.rgb(*statusline.CTX_STOPS[-1][1]) + "[",
+                      statusline.build(hot, NOW, colors))
+
+    def test_context_gradient_is_smooth_and_clamped(self):
+        rgb = statusline.context_rgb
+        self.assertEqual(rgb(0), statusline.CTX_STOPS[0][1])
+        self.assertEqual(rgb(70), statusline.CTX_STOPS[-1][1])
+        self.assertEqual(rgb(150), statusline.CTX_STOPS[-1][1])
+        # Adjacent percentages differ by a few RGB units, never a jump.
+        for pct in range(0, 70):
+            step = max(abs(a - b) for a, b in zip(rgb(pct), rgb(pct + 1)))
+            self.assertLessEqual(step, 12, pct)
+
+    def test_256_colour_fallback(self):
+        c = statusline.Palette(True, truecolor=False)
+        self.assertEqual(c.rgb(255, 0, 0), "\033[38;5;196m")
 
     def test_no_color(self):
         out = statusline.build(payload(), NOW, statusline.Palette(False))
